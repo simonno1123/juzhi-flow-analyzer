@@ -1,56 +1,55 @@
 ---
 name: juzhi-flow-analyzer
 description: >-
-  Forensic fund-flow analysis skill for Chinese Refusal to Execute Judgments/Rulings
-  (拒不执行判决、裁定罪, 刑法第313条 & 法释〔2024〕13号) cases. Use when analyzing
-  Alipay (支付宝协查流水), WeChat Pay (财付通), or bank statements of judgment debtors
-  to compute 5-caliber expenditure breakdowns (口径一至口径五), detect rolling 6-month
-  spending windows exceeding RMB 60,000, profile high-consumption/entertainment/vehicle
-  outflows and wealth-management reservoirs (余额宝/余利宝/基金/亲属卡), and draft
-  criminal investigation applications (拒执罪立案侦查申请书) and forensic reports.
+  Standard 5-caliber forensic fund-flow analysis skill for Chinese Refusal to Execute
+  Judgments/Rulings (拒不执行判决、裁定罪, 刑法第313条 & 法释〔2024〕13号) cases.
+  Implements the exact 5-caliber waterfall (口径一全部支出 → 口径二有效支出 → 口径三净支出［信用卡还款保留］
+  → 口径四中间流转修正消费支出 → 口径五剔除对外转账后消费支出), separates bank subsystem from
+  Alipay/WeChat totals, runs rolling 6-month peak analysis across all 5 calibers, reconciles
+  stage differences with zero-gap checks, detects suspected cross-name intermediary transfers,
+  and outputs the standard 8-section 《资金流水分析报告》 and 《拒执罪立案侦查申请书》.
 ---
 
-# 拒执罪资金流水“五口径”核查与文书生成 Skill (`juzhi-flow-analyzer`)
+# 拒执罪资金流水“五口径”核查分析 Skill (`juzhi-flow-analyzer`)
 
-本 Skill 用于执行案件及拒不执行判决、裁定罪（《刑法》第313条、`法释〔2024〕13号`）移送侦查/刑事自诉前的资金流水穿透统计、异常消费画像与控告文书生成。
+本 Skill 严格按照实务标准《资金流水分析报告》的 **五口径单向漏斗规则** 与 **八大标准模块** 设计，用于执行案件及拒不执行判决、裁定罪（《刑法》第313条、`法释〔2024〕13号`）立案侦查申请与刑事自诉前的资金流水穿透统计。
 
-## 核心工作流
+## 五口径核心定义（强制单向漏斗）
 
-1. **确定法定时间锚点**
-   - 收集案件的 **民事立案日**、**宣判/生效日**、**执行立案及送达《报告财产令》《限制消费令》日**、**罚款/拘留决定日**（验证 `法释〔2024〕13号` 第3条第4项及第6条回溯起点）。
-   - 诉前（接到应诉通知前）流水仅作背景参考，**不得**混入拒执罪客观实行行为统计。
+严格满足 **`【口径一】 ≥ 【口径二】 ≥ 【口径三】 ≥ 【口径四】 ≥ 【口径五】`**，**已在前序阶段剔除的记录，禁止进入后续阶段**：
 
-2. **运行五口径资金流水分析引擎**
-   - 调用 [scripts/analyze_flows.py](./scripts/analyze_flows.py)，支持标准 CSV（银行/微信/支付宝账单）及支付宝官方协查 PDF 提取文本：
-     ```bash
-     python scripts/analyze_flows.py \
-       --input <流水文件路径> \
-       --format <alipay_txt|csv> \
-       --debtor <被执行人姓名> \
-       --start <起始年月 YYYY-MM> \
-       --end <结束年月 YYYY-MM> \
-       --window-months 6 \
-       --threshold 60000 \
-       --out <输出报告路径.md>
-     ```
-   - 如存在应主动剔除的特殊非个人财产支出（如亲属垫付医疗押金原路退回），可通过 `--exclude-keywords` 参数排除并单列附注，防止办案机关质疑证据客观性。
+1. **【口径一】全部支出规模**：全部支出金额（起点口径）。
+2. **【口径二】有效支出规模**：在【口径一】基础上剔除 **失败交易、退款冲正、撤销交易、重复记录及规则明确排除项** 后的金额。
+3. **【口径三】净支出**：在【口径二】基础上剔除 **向本人名下账户的资金调拨（信用卡还款除外，信用卡还款保留为消费）** 后的净支出。向本人名下账户转账在此阶段剔除。
+4. **【口径四】消费支出（中间流转修正后）**：在【口径三】基础上 **仅对高置信中间流转重复统计进行扣减** 后的消费支出；不同名字账户之间的普通疑似流转默认不自动扣减（仅于第七部分线索列示）。
+5. **【口径五】消费支出（剔除对外转账后）**：在【口径四】基础上 **剔除转给他人（非本人名下账户）的严格意义上的对外转账** 后的消费支出。**充值、还款、缴费、扫码支付、信用卡还款等均作为消费保留**；向本人名下账户转账已在口径三剔除，本阶段不重复剔除。
 
-3. **核验“五口径”数据与滚动6个月超6万元区间**
-   - 严格遵循 [references/five_calibers_methodology.md](./references/five_calibers_methodology.md)：
-     - **口径一**：原始全口径支出（含失败/关闭/内转）
-     - **口径二**：剔除失败、关闭、撤销等无效交易后的有效支出
-     - **口径三**：剔除本人名下账户内部资金调拨（余额↔余额宝/余利宝/小荷包、本人银行卡充提互转）后的对外支出
-     - **口径四**：**以信用卡还款、花呗/借呗/信用购还款作为正式现金支出项**，剔除前端赊购挂账重复计算后的实付支出
-     - **口径五（核心定案净支出）**：在口径四基础上扣除现金类商户退款冲销及非个人财产性质代付/医疗押金后的**实际对外消费、信用清偿及对外转账净支出**
-   - **特别注意**：支付宝 2024—2026 年协查流水中，正常消费状态常显示为 `交易成功可以退款`，**严禁**将含“退款”字样的支出状态误判为退款冲销；仅 `收支方向=收入` 且交易说明含“退款/授权解冻”时方可计作退款冲销。
+> **银行流水子系统隔离规则**：银行流水子系统仅作展示和线索补充，**暂不纳入支付宝、财付通汇总统计、六个月峰值统计及相关差额校验**，防止第三方支付绑卡扣款与银行卡流水发生跨系统重复统计。
 
-4. **生成两份核心交付文书**
-   - **交付件 1：《资金流水分析报告（五口径标准版）》**：包含五口径对照表、分年度/分月净流出表、滚动6个月超6万元峰值期间逐月明细、高频餐饮/娱乐/出行车辆养护画像、金融理财“蓄水池”与亲属转移通道统计、未申报漏冻账户清单。
-   - **交付件 2：《拒不执行判决、裁定罪立案侦查申请书》**：参照 [references/juzhi_application_template.md](./references/juzhi_application_template.md)，按“① 隐瞒巨额资金有能力履行而拒不履行（全口径 vs 口径五净支出 + 6个月超6万区间）→ ② 藐视司法权威大肆挥霍高消费 → ③ 利用金融理财工具/亲属通道隐匿转移财产”三段式结构成文。
+## 使用步骤
 
-## 验证清单
-- [ ] 口径五实付净支出是否已彻底消除“花呗/信用卡刷卡消费”与“还款”的重复计算？
-- [ ] 是否已确认“信用卡还款”被正式列为支出项？
-- [ ] 商户退款是否仅在 `收入` 方向扣减，未误删 `交易成功可以退款` 的正常支出？
-- [ ] 医院押金垫付/退回等非个人逃债流水是否已单列剔除说明？
-- [ ] 涉及法律法规引用时，是否已优先核对国家法律法规数据库/两高官网现行有效版本？
+1. **运行标准五口径分析引擎** [scripts/analyze_flows.py](./scripts/analyze_flows.py)：
+   ```bash
+   python scripts/analyze_flows.py \
+     --debtor <被执行人姓名> \
+     --id-card <身份证号(支付宝协查文本必填)> \
+     --alipay-txt <支付宝协查提取文本> \
+     --wechat-csv <财付通CSV(可选)> \
+     --bank-csv <银行CSV(可选，单列展示)> \
+     --start <YYYY-MM> \
+     --end <YYYY-MM> \
+     --window-months 6 \
+     --threshold 60000 \
+     --out <输出资金流水分析报告.md>
+   ```
+2. **核验标准八大输出模块**：
+   - 一、统计口径说明
+   - 二、总体口径统计（支付宝+财付通汇总，银行单列）
+   - 三、分人分系统统计（笔数、收入、支出、口径五）
+   - 四、六个月最大金额统计（【口径一】至【口径五】全部峰值及超6万元区间）
+   - 五、差额复核与口径阶段统计（校验四级差额全部“通过”，差额 0.00 元）
+   - 六、资金净流出路径
+   - 七、不同名字账户之间疑似中间流转说明
+   - 八、对手方往来补充情况（转入、转出、净额、笔数）
+3. **起草配套《拒不执行判决、裁定罪立案侦查申请书》**：
+   - 参照 [references/juzhi_application_template.md](./references/juzhi_application_template.md) 与 [references/five_calibers_methodology.md](./references/five_calibers_methodology.md)，将口径一、口径五、六个月峰值及高频商户/金融理财蓄水池数据写入申请书。
